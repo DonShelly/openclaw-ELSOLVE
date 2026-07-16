@@ -489,6 +489,8 @@ export async function createVoiceCallRuntime(params: {
         try {
           const ttsProvider = createTelephonyTtsProvider({
             coreConfig,
+            // Same default as response generation so calls speak in the responding agent's voice.
+            agentId: config.agentId ?? "main",
             ttsOverride: config.tts,
             runtime: ttsRuntime,
             logger: log,

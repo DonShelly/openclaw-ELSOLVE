@@ -6,6 +6,7 @@ import {
   type SpeechProviderConfig,
   type TtsDirectiveOverrides,
 } from "openclaw/plugin-sdk/speech";
+import { resolveEffectiveTtsConfig } from "openclaw/plugin-sdk/speech-core";
 import type { VoiceCallTtsConfig } from "./config.js";
 import type { CoreConfig } from "./core-bridge.js";
 import { deepMergeDefined } from "./deep-merge.js";
@@ -55,14 +56,16 @@ type TelephonyModelOverrideConfig = {
 /** Create a TTS provider that honors voice-call overrides and converts PCM to mulaw. */
 export function createTelephonyTtsProvider(params: {
   coreConfig: CoreConfig;
+  /** Agent whose tts layer applies to call synthesis; matches response generation. */
+  agentId?: string;
   ttsOverride?: VoiceCallTtsConfig;
   runtime: TelephonyTtsRuntime;
   logger?: {
     warn?: (message: string) => void;
   };
 }): TelephonyTtsProvider {
-  const { coreConfig, ttsOverride, runtime, logger } = params;
-  const mergedConfig = applyTtsOverride(coreConfig, ttsOverride);
+  const { coreConfig, agentId, ttsOverride, runtime, logger } = params;
+  const mergedConfig = applyTtsOverride(coreConfig, ttsOverride, agentId);
   const ttsConfig = mergedConfig.messages?.tts;
   const modelOverrides = resolveTelephonyModelOverridePolicy(
     readTelephonyModelOverrides(ttsConfig),
@@ -115,13 +118,22 @@ export function createTelephonyTtsProvider(params: {
   };
 }
 
-/** Apply voice-call TTS overrides to core config without mutating the original object. */
-function applyTtsOverride(coreConfig: CoreConfig, override?: VoiceCallTtsConfig): CoreConfig {
-  if (!override) {
-    return coreConfig;
-  }
-
-  const base = coreConfig.messages?.tts;
+/** Apply agent-level then voice-call TTS overrides to core config without mutating the original object. */
+function applyTtsOverride(
+  coreConfig: CoreConfig,
+  override?: VoiceCallTtsConfig,
+  agentId?: string,
+): CoreConfig {
+  // Layer order (later wins): global messages.tts -> agent tts -> voice-call override.
+  // The agent layer must match message-path synthesis so calls speak in the same voice.
+  const layeredBase = agentId
+    ? (resolveEffectiveTtsConfig(
+        coreConfig as Parameters<typeof resolveEffectiveTtsConfig>[0],
+        agentId,
+      ) as VoiceCallTtsConfig)
+    : coreConfig.messages?.tts;
+  const base =
+    layeredBase && Object.keys(layeredBase).length > 0 ? layeredBase : coreConfig.messages?.tts;
   const merged = mergeTtsConfig(base, override);
   if (!merged) {
     return coreConfig;
