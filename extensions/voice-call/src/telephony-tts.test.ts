@@ -213,3 +213,106 @@ describe("createTelephonyTtsProvider deepMerge hardening", () => {
     expect(provider.synthesisTimeoutMs).toBe(8000);
   });
 });
+
+describe("createTelephonyTtsProvider per-agent TTS layering", () => {
+  function createAgentVoiceCoreConfig(): CoreConfig {
+    return {
+      messages: {
+        tts: {
+          provider: "elevenlabs",
+          providers: { elevenlabs: { speakerVoiceId: "voice-global-charlotte" } },
+        },
+      },
+      agents: {
+        list: [
+          {
+            id: "main",
+            tts: { providers: { elevenlabs: { speakerVoiceId: "voice-main-charlotte" } } },
+          },
+          {
+            id: "patch",
+            tts: { providers: { elevenlabs: { speakerVoiceId: "voice-patch-brian" } } },
+          },
+          {
+            id: "ivy",
+            tts: { providers: { elevenlabs: { speakerVoiceId: "voice-ivy-priyanka" } } },
+          },
+          { id: "ops" },
+        ],
+      },
+    };
+  }
+
+  async function synthesizeMergedTts(params: {
+    coreConfig?: CoreConfig;
+    agentId?: string;
+    ttsOverride?: VoiceCallTtsConfig;
+  }): Promise<CoreConfig | undefined> {
+    let mergedConfig: CoreConfig | undefined;
+    const provider = createTelephonyTtsProvider({
+      coreConfig: params.coreConfig ?? createAgentVoiceCoreConfig(),
+      agentId: params.agentId,
+      ttsOverride: params.ttsOverride,
+      runtime: {
+        textToSpeechTelephony: async ({ cfg }) => {
+          mergedConfig = cfg;
+          return { success: true, audioBuffer: Buffer.alloc(2), sampleRate: 8000 };
+        },
+      },
+    });
+    await provider.synthesizeForTelephony("hello");
+    return mergedConfig;
+  }
+
+  function readElevenLabsProvider(cfg: CoreConfig | undefined): Record<string, unknown> {
+    const providers =
+      cfg?.messages?.tts?.providers && typeof cfg.messages.tts.providers === "object"
+        ? (cfg.messages.tts.providers as Record<string, unknown>)
+        : null;
+    const elevenlabs = providers?.elevenlabs;
+    if (!elevenlabs || typeof elevenlabs !== "object") {
+      throw new Error("merged TTS config did not preserve providers.elevenlabs");
+    }
+    return elevenlabs as Record<string, unknown>;
+  }
+
+  it.each([
+    ["main", "voice-main-charlotte"],
+    ["patch", "voice-patch-brian"],
+    ["ivy", "voice-ivy-priyanka"],
+    ["ops", "voice-global-charlotte"],
+  ])("resolves agent %s voice %s without a voice-call override", async (agentId, expected) => {
+    const merged = await synthesizeMergedTts({ agentId });
+    expect(readElevenLabsProvider(merged).speakerVoiceId).toBe(expected);
+  });
+
+  it("keeps global tts when no agent id is provided", async () => {
+    const merged = await synthesizeMergedTts({});
+    expect(readElevenLabsProvider(merged).speakerVoiceId).toBe("voice-global-charlotte");
+  });
+
+  it("lets voice-call overrides win over the agent layer", async () => {
+    const merged = await synthesizeMergedTts({
+      agentId: "patch",
+      ttsOverride: { providers: { elevenlabs: { speakerVoiceId: "voice-override" } } },
+    });
+    expect(readElevenLabsProvider(merged).speakerVoiceId).toBe("voice-override");
+  });
+
+  it("preserves agent speakerVoiceId alongside an override voiceId", async () => {
+    // Speaker resolution prefers speakerVoiceId, so the agent voice must survive the merge
+    // even when the voice-call override only sets the low-priority voiceId key.
+    const merged = await synthesizeMergedTts({
+      agentId: "patch",
+      ttsOverride: { providers: { elevenlabs: { voiceId: "voice-override-lowprio" } } },
+    });
+    const elevenlabs = readElevenLabsProvider(merged);
+    expect(elevenlabs.speakerVoiceId).toBe("voice-patch-brian");
+    expect(elevenlabs.voiceId).toBe("voice-override-lowprio");
+  });
+
+  it("leaves core config untouched when nothing is configured", async () => {
+    const merged = await synthesizeMergedTts({ coreConfig: {}, agentId: "main" });
+    expect(merged?.messages?.tts).toBeUndefined();
+  });
+});

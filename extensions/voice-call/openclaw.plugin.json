@@ -711,6 +711,12 @@
                   "voice": {
                     "type": "string"
                   },
+                  "speakerVoice": {
+                    "type": "string"
+                  },
+                  "speakerVoiceId": {
+                    "type": "string"
+                  },
                   "speed": {
                     "type": "number",
                     "minimum": 0.25,
@@ -732,6 +738,12 @@
                     "type": "string"
                   },
                   "voiceId": {
+                    "type": "string"
+                  },
+                  "speakerVoice": {
+                    "type": "string"
+                  },
+                  "speakerVoiceId": {
                     "type": "string"
                   },
                   "modelId": {
@@ -790,6 +802,12 @@
                   "voice": {
                     "type": "string"
                   },
+                  "speakerVoice": {
+                    "type": "string"
+                  },
+                  "speakerVoiceId": {
+                    "type": "string"
+                  },
                   "lang": {
                     "type": "string"
                   },
@@ -826,6 +844,12 @@
                     "type": "boolean"
                   },
                   "voice": {
+                    "type": "string"
+                  },
+                  "speakerVoice": {
+                    "type": "string"
+                  },
+                  "speakerVoiceId": {
                     "type": "string"
                   },
                   "lang": {
