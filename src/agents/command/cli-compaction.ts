@@ -37,7 +37,10 @@ import { isRecoverableNativeHarnessBindingFailure } from "../harness/compaction-
 import { maybeCompactAgentHarnessSession as maybeCompactAgentHarnessSessionImpl } from "../harness/compaction.js";
 import { ensureSelectedAgentHarnessPlugin as ensureSelectedAgentHarnessPluginImpl } from "../harness/runtime-plugin.js";
 import { resolveAgentRunSessionTarget } from "../run-session-target.js";
-import type { AgentMessage } from "../runtime/index.js";
+import {
+  buildSessionContext as buildAgentSessionContext,
+  type SessionTreeEntry,
+} from "../runtime/index.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import {
   clearCliSessionInStore as clearCliSessionInStoreImpl,
@@ -168,14 +171,15 @@ function resolvePositiveInteger(value: number | undefined): number | undefined {
   return Math.floor(value);
 }
 
-function getSessionBranchMessages(sessionManager: SessionManagerLike): AgentMessage[] {
-  return sessionManager
+// Preserve historical tolerance for malformed persisted message entries.
+function getSessionContextMessages(sessionManager: SessionManagerLike) {
+  const branch = sessionManager
     .getBranch()
-    .flatMap((entry) =>
-      entry.type === "message" && typeof entry.message === "object" && entry.message !== null
-        ? [entry.message]
-        : [],
+    .filter(
+      (entry) =>
+        entry.type !== "message" || (typeof entry.message === "object" && entry.message !== null),
     );
+  return buildAgentSessionContext(branch as SessionTreeEntry[]).messages;
 }
 
 function resolveSessionTokenSnapshot(sessionEntry: SessionEntry | undefined): number | undefined {
@@ -623,7 +627,7 @@ export async function runCliTurnCompactionLifecycle(params: {
   });
 
   const preemptiveCompaction = cliCompactionDeps.shouldPreemptivelyCompactBeforePrompt({
-    messages: getSessionBranchMessages(sessionManager),
+    messages: getSessionContextMessages(sessionManager),
     prompt: "",
     contextTokenBudget,
     reserveTokens: settingsManager.getCompactionReserveTokens(),

@@ -104,6 +104,150 @@ describe("runCliTurnCompactionLifecycle", () => {
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
 
+  it("does not recompact a compacted transcript whose active context fits", async () => {
+    const sessionKey = "agent:main:codex-compacted";
+    const sessionId = "session-codex-compacted";
+    const sessionFile = path.join(tmpDir, "session-codex-compacted.jsonl");
+    const compactCalls: Array<Parameters<ContextEngine["compact"]>[0]> = [];
+    const resolveContextEngine = vi.fn(async () => buildContextEngine({ compactCalls }));
+    const compactAgentHarnessSession = vi.fn(async () => ({
+      ok: true,
+      compacted: false,
+      reason: "codex app-server owns automatic compaction",
+    }));
+
+    await fs.writeFile(
+      sessionFile,
+      [
+        {
+          type: "session",
+          version: CURRENT_SESSION_VERSION,
+          id: sessionId,
+          timestamp: new Date(0).toISOString(),
+          cwd: tmpDir,
+        },
+        {
+          type: "message",
+          id: "old-user",
+          parentId: null,
+          timestamp: new Date(1).toISOString(),
+          message: { role: "user", content: "old context ".repeat(2_000), timestamp: 1 },
+        },
+        {
+          type: "message",
+          id: "old-assistant",
+          parentId: "old-user",
+          timestamp: new Date(2).toISOString(),
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "old answer" }],
+            timestamp: 2,
+          },
+        },
+        {
+          type: "message",
+          id: "kept-user",
+          parentId: "old-assistant",
+          timestamp: new Date(3).toISOString(),
+          message: { role: "user", content: "keep this", timestamp: 3 },
+        },
+        {
+          type: "message",
+          id: "kept-assistant",
+          parentId: "kept-user",
+          timestamp: new Date(4).toISOString(),
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "kept answer" }],
+            timestamp: 4,
+          },
+        },
+        {
+          type: "compaction",
+          id: "compaction",
+          parentId: "kept-assistant",
+          timestamp: new Date(5).toISOString(),
+          summary: "compact summary",
+          firstKeptEntryId: "kept-user",
+          tokensBefore: 10_000,
+        },
+        {
+          type: "message",
+          id: "malformed-message",
+          parentId: "compaction",
+          timestamp: new Date(6).toISOString(),
+          message: null,
+        },
+        {
+          type: "message",
+          id: "current-user",
+          parentId: "malformed-message",
+          timestamp: new Date(7).toISOString(),
+          message: { role: "user", content: "current ask", timestamp: 7 },
+        },
+        {
+          type: "message",
+          id: "current-assistant",
+          parentId: "current-user",
+          timestamp: new Date(8).toISOString(),
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "current answer" }],
+            timestamp: 8,
+          },
+        },
+      ]
+        .map((entry) => JSON.stringify(entry))
+        .join("\n") + "\n",
+      "utf-8",
+    );
+
+    const sessionEntry: SessionEntry = {
+      sessionId,
+      updatedAt: Date.now(),
+      sessionFile,
+      contextTokens: 1_000,
+      totalTokens: 100,
+      totalTokensFresh: true,
+      agentHarnessId: "codex",
+    };
+    setCliCompactionTestDeps({
+      resolveContextEngine,
+      ensureContextEnginesInitialized: vi.fn(),
+      ensureSelectedAgentHarnessPlugin: vi.fn(async () => undefined),
+      maybeCompactAgentHarnessSession: compactAgentHarnessSession as never,
+      createPreparedEmbeddedAgentSettingsManager: async () => ({
+        getCompactionReserveTokens: () => 200,
+        getCompactionKeepRecentTokens: () => 0,
+        applyOverrides: () => {},
+      }),
+      applyAgentAutoCompactionGuard: vi.fn(),
+      resolveLiveToolResultMaxChars: () => 20_000,
+      runContextEngineMaintenance: vi.fn(async () => ({
+        changed: false,
+        bytesFreed: 0,
+        rewrittenEntries: 0,
+      })),
+    });
+
+    const result = await runCliTurnCompactionLifecycle({
+      cfg: {} as OpenClawConfig,
+      sessionId,
+      sessionKey,
+      sessionEntry,
+      sessionAgentId: "main",
+      workspaceDir: tmpDir,
+      agentDir: tmpDir,
+      provider: "openai",
+      model: "gpt-5.5",
+    });
+
+    expect(result).toBe(sessionEntry);
+    expect(resolveContextEngine).not.toHaveBeenCalled();
+    expect(compactAgentHarnessSession).not.toHaveBeenCalled();
+    expect(compactCalls).toHaveLength(0);
+  });
+
   it("compacts over-budget CLI transcripts and clears external CLI resume state", async () => {
     const sessionKey = "agent:main:cli";
     const sessionId = "session-cli";
