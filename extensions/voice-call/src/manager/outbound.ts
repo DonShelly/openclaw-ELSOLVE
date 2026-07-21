@@ -324,17 +324,21 @@ export async function speak(
   }
 }
 
-function shouldStartListeningAfterInitialMessage(ctx: ConversationContext): boolean {
+function isTwilioConversationStreamConnectEnabled(ctx: ConversationContext): boolean {
   if (ctx.provider?.name !== "twilio") {
-    return true;
+    return false;
   }
   if (!ctx.config.streaming.enabled) {
-    return true;
+    return false;
   }
   const streamAwareProvider = ctx.provider as typeof ctx.provider & {
     isConversationStreamConnectEnabled?: () => boolean;
   };
-  return streamAwareProvider.isConversationStreamConnectEnabled?.() !== true;
+  return streamAwareProvider.isConversationStreamConnectEnabled?.() === true;
+}
+
+function shouldStartListeningAfterInitialMessage(ctx: ConversationContext): boolean {
+  return !isTwilioConversationStreamConnectEnabled(ctx);
 }
 
 export async function sendDtmf(
@@ -450,6 +454,17 @@ export async function continueCall(
     return { success: false, error: connected.error };
   }
   const { call, providerCallId, provider } = connected;
+  const mode = (call.metadata?.mode as CallMode | undefined) ?? "conversation";
+
+  // Twilio's Gather redirect replaces an active Connect Stream. Keep streamed
+  // conversations on the existing media path so the call stays connected.
+  if (mode === "conversation" && isTwilioConversationStreamConnectEnabled(ctx)) {
+    return {
+      success: false,
+      error:
+        "continue_call is unavailable for Twilio streaming conversation calls; use speak_to_user instead",
+    };
+  }
 
   if (ctx.activeTurnCalls.has(callId) || ctx.transcriptWaiters.has(callId)) {
     return { success: false, error: "Already waiting for transcript" };

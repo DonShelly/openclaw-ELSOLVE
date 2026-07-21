@@ -34,6 +34,69 @@ function expectTranscriptWaiter(
 }
 
 describe("CallManager closed-loop turns", () => {
+  it("rejects continueCall for Twilio Stream Connect conversations", async () => {
+    const { manager, provider } = await createManagerHarness(
+      { streaming: { enabled: true } },
+      new FakeProvider("twilio"),
+    );
+
+    const started = await manager.initiateCall("+15550000002", undefined, {
+      mode: "conversation",
+    });
+    expect(started.success).toBe(true);
+    markCallAnswered(manager, started.callId, "evt-streaming-continue-answered");
+
+    await expect(manager.continueCall(started.callId, "How can I help?")).resolves.toEqual({
+      success: false,
+      error:
+        "continue_call is unavailable for Twilio streaming conversation calls; use speak_to_user instead",
+    });
+    expect(provider.playTtsCalls).toHaveLength(0);
+    expect(provider.startListeningCalls).toHaveLength(0);
+  });
+
+  it.each([
+    { scenario: "Stream Connect unavailable", mode: "conversation", streamConnect: false },
+    { scenario: "notify mode", mode: "notify", streamConnect: true },
+  ] as const)(
+    "preserves closed-loop turns with Twilio streaming configured ($scenario)",
+    async ({ mode, streamConnect }) => {
+      const twilioProvider = new FakeProvider("twilio");
+      twilioProvider.twilioStreamConnectEnabled = streamConnect;
+      const { manager, provider } = await createManagerHarness(
+        { streaming: { enabled: true }, transcriptTimeoutMs: 5000 },
+        twilioProvider,
+      );
+
+      const started = await manager.initiateCall("+15550000002", undefined, { mode });
+      expect(started.success).toBe(true);
+      markCallAnswered(manager, started.callId, `evt-${mode}-answered`);
+
+      const turnPromise = manager.continueCall(started.callId, "How can I help?");
+      await vi.waitFor(() => {
+        expect(provider.startListeningCalls).toHaveLength(1);
+        expectTranscriptWaiter(manager, started.callId);
+      });
+
+      manager.processEvent({
+        id: `evt-${mode}-speech`,
+        type: "call.speech",
+        callId: started.callId,
+        providerCallId: "request-uuid",
+        timestamp: Date.now(),
+        transcript: "Please check status",
+        isFinal: true,
+        turnToken: requireTurnToken(provider),
+      });
+
+      await expect(turnPromise).resolves.toMatchObject({
+        success: true,
+        transcript: "Please check status",
+      });
+      expect(provider.stopListeningCalls).toHaveLength(1);
+    },
+  );
+
   it("completes a closed-loop turn without live audio", async () => {
     const { manager, provider } = await createManagerHarness({
       transcriptTimeoutMs: 5000,
