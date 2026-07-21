@@ -273,6 +273,9 @@ export class DiscordVoiceManager {
   private readonly allowedChannels: VoiceChannelResidency[] | null;
   private readonly followUserIds: Set<string>;
   private readonly followedUserChannels = new Map<string, VoiceChannelResidency>();
+  // Retain the last rejected residency until the user actually moves or disconnects;
+  // reconciliation repeats the same state and must not emit another warning.
+  private readonly ignoredFollowedUserChannels = new Map<string, string>();
   private readonly followedVoiceGuilds = new Set<string>();
   private followUsersReconcileTimer: NodeJS.Timeout | null = null;
   private followUsersReconcileTask: Promise<void> | null = null;
@@ -1052,6 +1055,7 @@ export class DiscordVoiceManager {
       this.followedUserChannels.has(followKey) || this.followedVoiceGuilds.has(guildId);
     if (!channelId) {
       this.followedUserChannels.delete(followKey);
+      this.ignoredFollowedUserChannels.delete(followKey);
       if (existing && wasFollowedVoiceSession && !this.hasFollowedUserInChannel(existing)) {
         await this.handoffToAnotherFollowedUserOrLeave({
           guildId,
@@ -1064,9 +1068,13 @@ export class DiscordVoiceManager {
     }
     if (!this.isAllowedVoiceChannel({ guildId, channelId })) {
       this.followedUserChannels.delete(followKey);
-      logger.warn(
-        `discord voice: followed user joined non-allowed channel guild=${guildId} user=${userId} channel=${channelId}; ignoring`,
-      );
+      const previousIgnoredChannel = this.ignoredFollowedUserChannels.get(followKey);
+      this.ignoredFollowedUserChannels.set(followKey, channelId);
+      if (previousIgnoredChannel !== channelId) {
+        logger.warn(
+          `discord voice: followed user joined non-allowed channel guild=${guildId} user=${userId} channel=${channelId}; ignoring`,
+        );
+      }
       if (existing && wasFollowedVoiceSession && !this.hasFollowedUserInChannel(existing)) {
         await this.handoffToAnotherFollowedUserOrLeave({
           guildId,
@@ -1077,6 +1085,7 @@ export class DiscordVoiceManager {
       }
       return;
     }
+    this.ignoredFollowedUserChannels.delete(followKey);
     this.followedUserChannels.set(followKey, { guildId, channelId });
     if (existing?.channelId === channelId) {
       this.followedVoiceGuilds.add(guildId);
@@ -1112,6 +1121,7 @@ export class DiscordVoiceManager {
     }
     this.sessions.clear();
     this.followedUserChannels.clear();
+    this.ignoredFollowedUserChannels.clear();
     this.followedVoiceGuilds.clear();
   }
 
@@ -1661,8 +1671,9 @@ export class DiscordVoiceManager {
       logVoiceVerbose(
         `capture ready (${durationSeconds.toFixed(2)}s): guild ${entry.guildId} channel ${entry.channelId} user ${userId}`,
       );
+      const queuedAtMs = Date.now();
       this.enqueueProcessing(entry, async () => {
-        await this.processSegment({ entry, wavPath, userId, durationSeconds });
+        await this.processSegment({ entry, wavPath, userId, durationSeconds, queuedAtMs });
       });
     } catch (err) {
       if (!receiveFailureHandled) {
@@ -1766,6 +1777,7 @@ export class DiscordVoiceManager {
     wavPath: string;
     userId: string;
     durationSeconds: number;
+    queuedAtMs: number;
   }) {
     await processDiscordVoiceSegment({
       ...params,

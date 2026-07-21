@@ -26,6 +26,7 @@ const {
   textToSpeechStreamMock,
   textToSpeechMock,
   logVerboseMock,
+  voiceWarnMock,
   resolveConfiguredRealtimeVoiceProviderMock,
   createRealtimeVoiceBridgeSessionMock,
   controlRealtimeVoiceAgentRunMock,
@@ -164,6 +165,7 @@ const {
     ),
     textToSpeechMock: vi.fn(async () => ({ success: true, audioPath: "/tmp/voice.mp3" })),
     logVerboseMock: vi.fn(),
+    voiceWarnMock: vi.fn(),
     resolveConfiguredRealtimeVoiceProviderMock: vi.fn(() => ({
       provider: { id: "openai" },
       providerConfig: { model: "gpt-realtime-2", voice: "cedar" },
@@ -249,6 +251,10 @@ vi.mock("openclaw/plugin-sdk/runtime-env", async () => {
   );
   return {
     ...actual,
+    createSubsystemLogger: (subsystem: string) => ({
+      ...actual.createSubsystemLogger(subsystem),
+      warn: voiceWarnMock,
+    }),
     logVerbose: logVerboseMock,
   };
 });
@@ -413,6 +419,7 @@ describe("DiscordVoiceManager", () => {
     textToSpeechMock.mockReset();
     textToSpeechMock.mockResolvedValue({ success: true, audioPath: "/tmp/voice.mp3" });
     logVerboseMock.mockClear();
+    voiceWarnMock.mockClear();
     updateVoiceStateMock.mockClear();
     enqueueSystemEventMock.mockClear();
     enqueueSystemEventMock.mockReturnValue(true);
@@ -661,12 +668,14 @@ describe("DiscordVoiceManager", () => {
       wavPath: string;
       userId: string;
       durationSeconds: number;
+      queuedAtMs: number;
     }) => Promise<void>;
   };
 
   const processVoiceSegment = async (
     manager: InstanceType<typeof managerModule.DiscordVoiceManager>,
     userId: string,
+    options?: { queuedAtMs?: number; isStopped?: () => boolean },
   ) =>
     await (manager as unknown as ProcessSegmentInvoker).processSegment({
       entry: {
@@ -681,11 +690,84 @@ describe("DiscordVoiceManager", () => {
         processingQueue: Promise.resolve(),
         capture: createVoiceCaptureState(),
         receiveRecovery: createVoiceReceiveRecoveryState(),
+        isStopped: options?.isStopped ?? (() => false),
+        stop: vi.fn(),
       },
       wavPath: "/tmp/test.wav",
       userId,
       durationSeconds: 1.2,
+      queuedAtMs: options?.queuedAtMs ?? Date.now(),
     });
+
+  it("drops stale and stopped queued voice segments before transcription", async () => {
+    const manager = createManager({ groupPolicy: "open" }, undefined, {
+      commands: { useAccessGroups: false },
+    });
+
+    await processVoiceSegment(manager, "u-stale", {
+      queuedAtMs: Date.now() - 45_001,
+    });
+    await processVoiceSegment(manager, "u-stopped", {
+      isStopped: () => true,
+    });
+
+    expect(transcribeAudioFileMock).not.toHaveBeenCalled();
+    expect(agentCommandMock).not.toHaveBeenCalled();
+  });
+
+  it("drops square-bracketed noise-only transcripts before agent dispatch", async () => {
+    transcribeAudioFileMock.mockResolvedValueOnce({ text: " [background noise] [music]. " });
+    const manager = createManager({ groupPolicy: "open" }, undefined, {
+      commands: { useAccessGroups: false },
+    });
+
+    await processVoiceSegment(manager, "u-noise");
+
+    expect(agentCommandMock).not.toHaveBeenCalled();
+    expect(textToSpeechStreamMock).not.toHaveBeenCalled();
+    expect(textToSpeechMock).not.toHaveBeenCalled();
+  });
+
+  it("speaks one acknowledgement after six seconds and then the final reply once", async () => {
+    vi.useFakeTimers();
+    let resolveAgent: ((value: { payloads: Array<{ text: string }> }) => void) | undefined;
+    agentCommandMock.mockImplementationOnce(
+      () =>
+        new Promise<{ payloads: Array<{ text: string }> }>((resolve) => {
+          resolveAgent = resolve;
+        }),
+    );
+    const manager = createManager({ groupPolicy: "open" }, undefined, {
+      commands: { useAccessGroups: false },
+    });
+    const segmentPromise = processVoiceSegment(manager, "u-slow");
+
+    try {
+      await vi.waitFor(() => expect(agentCommandMock).toHaveBeenCalledOnce(), { interval: 1 });
+      await vi.advanceTimersByTimeAsync(5_999);
+      expect(textToSpeechMock).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(textToSpeechMock).toHaveBeenCalledTimes(1);
+      expect(lastTtsArgs().text).toBe(
+        "Give me a moment — this one'll take me a couple of minutes.",
+      );
+
+      resolveAgent?.({ payloads: [{ text: "Here is the final answer." }] });
+      await segmentPromise;
+
+      expect(
+        textToSpeechMock.mock.calls.map(([args]) => requireRecord(args, "tts args").text),
+      ).toEqual([
+        "Give me a moment — this one'll take me a couple of minutes.",
+        "Here is the final answer.",
+      ]);
+    } finally {
+      resolveAgent?.({ payloads: [] });
+      await segmentPromise.catch(() => undefined);
+      vi.useRealTimers();
+    }
+  });
 
   it("keeps the new session when an old disconnected handler fires", async () => {
     const oldConnection = createConnectionMock();
@@ -1973,6 +2055,53 @@ describe("DiscordVoiceManager", () => {
 
     expect(joinVoiceChannelMock).not.toHaveBeenCalled();
     expect(manager.status()).toEqual([]);
+  });
+
+  it("warns only when a followed user transitions between disallowed channels", async () => {
+    const manager = createManager({
+      voice: {
+        enabled: true,
+        mode: "stt-tts",
+        followUsers: ["u-owner"],
+        allowedChannels: [{ guildId: "g1", channelId: "1001" }],
+      },
+    });
+    const warningCount = () =>
+      voiceWarnMock.mock.calls.filter(([message]) =>
+        String(message).includes("followed user joined non-allowed channel"),
+      ).length;
+
+    await manager.handleVoiceStateUpdate({
+      guild_id: "g1",
+      user_id: "u-owner",
+      channel_id: "1002",
+    } as never);
+    await manager.handleVoiceStateUpdate({
+      guild_id: "g1",
+      user_id: "u-owner",
+      channel_id: "1002",
+    } as never);
+    expect(warningCount()).toBe(1);
+
+    await manager.handleVoiceStateUpdate({
+      guild_id: "g1",
+      user_id: "u-owner",
+      channel_id: "1003",
+    } as never);
+    expect(warningCount()).toBe(2);
+
+    await manager.handleVoiceStateUpdate({
+      guild_id: "g1",
+      user_id: "u-owner",
+      channel_id: null,
+    } as never);
+    await manager.handleVoiceStateUpdate({
+      guild_id: "g1",
+      user_id: "u-owner",
+      channel_id: "1003",
+    } as never);
+    expect(warningCount()).toBe(3);
+    expect(joinVoiceChannelMock).not.toHaveBeenCalled();
   });
 
   it("bounds followed user reconciliation REST lookups", async () => {
