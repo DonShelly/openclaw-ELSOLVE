@@ -163,7 +163,10 @@ const {
     textToSpeechStreamMock: vi.fn(
       async (): Promise<unknown> => ({ success: false, error: "stream unavailable" }),
     ),
-    textToSpeechMock: vi.fn(async () => ({ success: true, audioPath: "/tmp/voice.mp3" })),
+    textToSpeechMock: vi.fn(async (_params?: unknown) => ({
+      success: true,
+      audioPath: "/tmp/voice.mp3",
+    })),
     logVerboseMock: vi.fn(),
     voiceWarnMock: vi.fn(),
     resolveConfiguredRealtimeVoiceProviderMock: vi.fn(() => ({
