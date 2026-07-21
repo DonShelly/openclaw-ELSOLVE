@@ -728,6 +728,21 @@ describe("DiscordVoiceManager", () => {
     expect(textToSpeechMock).not.toHaveBeenCalled();
   });
 
+  it("handles long repeated bracket noise without dispatch", async () => {
+    transcribeAudioFileMock.mockResolvedValueOnce({
+      text: Array.from({ length: 2_000 }, () => "[\\]").join(" "),
+    });
+    const manager = createManager({ groupPolicy: "open" }, undefined, {
+      commands: { useAccessGroups: false },
+    });
+
+    await processVoiceSegment(manager, "u-repeated-noise");
+
+    expect(agentCommandMock).not.toHaveBeenCalled();
+    expect(textToSpeechStreamMock).not.toHaveBeenCalled();
+    expect(textToSpeechMock).not.toHaveBeenCalled();
+  });
+
   it("speaks one acknowledgement after six seconds and then the final reply once", async () => {
     vi.useFakeTimers();
     let resolveAgent: ((value: { payloads: Array<{ text: string }> }) => void) | undefined;

@@ -34,7 +34,40 @@ const DISCORD_VOICE_SLOW_ACK_MS = 6_000;
 const DISCORD_VOICE_STALE_SEGMENT_MS = 45_000;
 // A fixed line avoids starting a second agent turn while the original turn is still running.
 const DISCORD_VOICE_SLOW_ACK_TEXT = "Give me a moment — this one'll take me a couple of minutes.";
-const DISCORD_VOICE_NOISE_ONLY_TRANSCRIPT_RE = /^(?:\s*\[[^\]\r\n]{1,80}\]\s*[.!?]?\s*)+$/u;
+
+function isDiscordVoiceNoiseOnlyTranscript(transcript: string): boolean {
+  let index = 0;
+  let matchedNoiseTag = false;
+  const skipWhitespace = () => {
+    while (index < transcript.length && /\s/u.test(transcript[index] ?? "")) {
+      index += 1;
+    }
+  };
+
+  skipWhitespace();
+  while (index < transcript.length) {
+    if (transcript[index] !== "[") {
+      return false;
+    }
+    const closingBracket = transcript.indexOf("]", index + 1);
+    if (closingBracket < 0) {
+      return false;
+    }
+    const label = transcript.slice(index + 1, closingBracket);
+    if (label.length < 1 || label.length > 80 || label.includes("\r") || label.includes("\n")) {
+      return false;
+    }
+
+    matchedNoiseTag = true;
+    index = closingBracket + 1;
+    skipWhitespace();
+    if (index < transcript.length && ".!?".includes(transcript[index] ?? "")) {
+      index += 1;
+    }
+    skipWhitespace();
+  }
+  return matchedNoiseTag;
+}
 
 function shouldDropQueuedSegment(params: {
   entry: VoiceSessionEntry;
@@ -227,7 +260,7 @@ export async function processDiscordVoiceSegment(params: {
     return;
   }
 
-  if (DISCORD_VOICE_NOISE_ONLY_TRANSCRIPT_RE.test(transcript)) {
+  if (isDiscordVoiceNoiseOnlyTranscript(transcript)) {
     logger.info(
       `discord voice: noise-only transcript dropped guild=${entry.guildId} channel=${entry.channelId} user=${userId}`,
     );
